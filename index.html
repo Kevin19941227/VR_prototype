@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+
+<head>
+    <meta charset="UTF-8" />
+    <title>Element Sigil — Line Only</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no" />
+    <style>
+        html,
+        body {
+            margin: 0;
+            height: 100%;
+            background: #0b1020;
+        }
+
+        #game {
+            width: 100vw;
+            height: 100vh;
+        }
+
+        .hud {
+            position: fixed;
+            left: 12px;
+            bottom: 12px;
+            color: #ecf0ff;
+            background: rgba(15, 20, 40, .6);
+            border: 1px solid rgba(255, 255, 255, .2);
+            padding: 10px 14px;
+            border-radius: 12px;
+            font-size: 14px;
+            backdrop-filter: blur(6px);
+        }
+    </style>
+    <script src="https://cdn.jsdelivr.net/npm/phaser@3.80.1/dist/phaser.min.js"></script>
+</head>
+
+<body>
+    <div id="game"></div>
+    <div class="hud">
+        畫線施法：<b>─ lineH</b>、<b>│ lineV</b><br>
+        擊中需求相符的鬼會死亡並留下顏料。<br>
+        <b>X</b> 新增鬼　|　<b>R</b> 重置
+    </div>
+
+    <script>
+        class SigilScene extends Phaser.Scene {
+            constructor() { super('SigilScene'); }
+            preload() { }
+
+            create() {
+                this.cameras.main.setBackgroundColor('#0b1020');
+                const DOT = 'dot';
+                const g = this.make.graphics({ add: false }); g.fillStyle(0xffffff, 1); g.fillCircle(8, 8, 8); g.generateTexture(DOT, 16, 16); g.destroy();
+                this.dotKey = DOT;
+
+                this.gfx = this.add.graphics().setDepth(10);
+                this.path = [];
+                this.score = 0;
+
+                this.particles = this.add.particles(DOT, { speed: { min: 200, max: 400 }, scale: { start: 1, end: 0 }, alpha: { start: 1, end: 0 }, lifespan: 800, quantity: 0, blendMode: 'ADD', emitting: false });
+                this.splatLayer = this.add.layer();
+
+                this.ghosts = this.add.group();
+                for (let i = 0; i < 6; i++) this.spawnGhost();
+
+                this.info = this.add.text(12, 12, 'Score: 0', { color: '#cfe3ff', fontSize: '14px' });
+
+                this.input.on('pointerdown', p => { this.path = [p.position.clone()]; });
+                this.input.on('pointermove', p => {
+                    if (!this.input.activePointer.isDown) return;
+                    const last = this.path[this.path.length - 1];
+                    const dx = p.x - last.x, dy = p.y - last.y;
+                    if (dx * dx + dy * dy > 6) { this.path.push(p.position.clone()); this.redraw(); }
+                });
+                this.input.on('pointerup', () => this.cast());
+
+                this.input.keyboard.on('keydown-X', () => { this.spawnGhost(); });
+                this.input.keyboard.on('keydown-R', () => this.reset());
+
+                this.time.addEvent({ delay: 16, loop: true, callback: () => this.updateGhosts() });
+            }
+
+            spawnGhost() {
+                const w = this.scale.width, h = this.scale.height;
+                const needed = Phaser.Math.Between(0, 1) ? 'lineH' : 'lineV';
+                const icon = needed === 'lineH' ? '─' : '│';
+                const hue = Phaser.Math.Between(0, 360);
+                const tint = Phaser.Display.Color.HSVToRGB(hue / 360, 0.9, 1).color;
+                const x = Phaser.Math.Between(60, w - 60), y = Phaser.Math.Between(100, h - 60);
+                const g = this.add.circle(x, y, 20, 0xffffff, 0.05).setStrokeStyle(3, tint).setData({ needed, vx: Phaser.Math.FloatBetween(-0.7, 0.7), vy: Phaser.Math.FloatBetween(-0.7, 0.7), hue });
+                g.label = this.add.text(x, y - 34, `${icon} ${needed}`, { fontSize: '12px', color: '#a5b4fc' }).setOrigin(0.5);
+                this.ghosts.add(g);
+            }
+
+            updateGhosts() {
+                const w = this.scale.width, h = this.scale.height;
+                this.ghosts.children.iterate(g => {
+                    g.x += g.getData('vx'); g.y += g.getData('vy');
+                    if (g.x < 30 || g.x > w - 30) g.setData('vx', -g.getData('vx'));
+                    if (g.y < 100 || g.y > h - 30) g.setData('vy', -g.getData('vy'));
+                    g.label.setPosition(g.x, g.y - 34);
+                });
+            }
+
+            cast() {
+                if (this.path.length < 6) { this.gfx.clear(); return; }
+                const a = this.path[0], b = this.path[this.path.length - 1];
+                const dx = b.x - a.x, dy = b.y - a.y;
+                const recognized = Math.abs(dx) >= Math.abs(dy) ? 'lineH' : 'lineV';
+
+                const c = this._centroid(this.path);
+                this.particles.setPosition(c.x, c.y);
+                this.particles.explode(60);
+                this.cameras.main.shake(80, 0.003);
+
+                const killed = [];
+                this.ghosts.children.iterate(g => {
+                    const near = this._minDist({ x: g.x, y: g.y }, this.path);
+                    if (near < 26 && g.getData('needed') === recognized) {
+                        this._splat(g.x, g.y, g.getData('hue'));
+                        g.label.destroy(); killed.push(g); this.score += 100;
+                    }
+                });
+                killed.forEach(g => g.destroy());
+                this.info.setText(`Score: ${this.score}`);
+                this.gfx.clear(); this.path = [];
+            }
+
+            redraw() {
+                const c = 0x22d3ee;
+                this.gfx.clear();
+                this.gfx.lineStyle(10, c, 0.14);
+                this._stroke();
+                this.gfx.lineStyle(4, c, 1);
+                this._stroke();
+            }
+            _stroke() {
+                if (this.path.length < 2) return;
+                this.gfx.beginPath();
+                for (let i = 0; i < this.path.length - 1; i++) {
+                    const a = this.path[i], b = this.path[i + 1];
+                    this.gfx.moveTo(a.x, a.y); this.gfx.lineTo(b.x, b.y);
+                }
+                this.gfx.strokePath();
+            }
+
+            _centroid(a) { let sx = 0, sy = 0; for (const p of a) { sx += p.x; sy += p.y; } return { x: sx / a.length, y: sy / a.length }; }
+            _minDist(p, path) {
+                let best = 1e9;
+                for (let i = 0; i < path.length - 1; i++) {
+                    const a = path[i], b = path[i + 1];
+                    const d = this._ptSeg(p, a, b);
+                    if (d < best) best = d;
+                }
+                return best;
+            }
+            _ptSeg(p, a, b) {
+                const vx = b.x - a.x, vy = b.y - a.y, wx = p.x - a.x, wy = p.y - a.y;
+                const c1 = vx * wx + vy * wy;
+                if (c1 <= 0) return Math.hypot(p.x - a.x, p.y - a.y);
+                const c2 = vx * vx + vy * vy;
+                if (c2 <= c1) return Math.hypot(p.x - b.x, p.y - b.y);
+                const t = c1 / c2;
+                const proj = { x: a.x + t * vx, y: a.y + t * vy };
+                return Math.hypot(p.x - proj.x, p.y - proj.y);
+            }
+
+            _splat(x, y, hue) {
+                const color = Phaser.Display.Color.HSVToRGB(hue / 360, 0.9, 1).color;
+                const n = Phaser.Math.Between(60, 100); // 增加顏料點數量
+                for (let i = 0; i < n; i++) {
+                    const ang = Math.random() * Math.PI * 2;
+                    const r = Phaser.Math.FloatBetween(0, 120); // 原本 40 → 改成 120：血跡範圍更廣
+                    const sx = x + Math.cos(ang) * r;
+                    const sy = y + Math.sin(ang) * r;
+                    const s = Phaser.Math.FloatBetween(0.4, 1.4); // 增加顏料點大小變化
+                    const a = Phaser.Math.FloatBetween(0.45, 0.95); // 保留半透明層次
+                    const dot = this.add.image(sx, sy, this.dotKey)
+                        .setTint(color)
+                        .setAlpha(a)
+                        .setScale(s)
+                        .setDepth(0.1);
+                    this.splatLayer.add(dot);
+                }
+            }
+
+            reset() {
+                this.splatLayer.removeAll(true);
+                this.ghosts.clear(true, true);
+                this.gfx.clear();
+                this.score = 0;
+                for (let i = 0; i < 6; i++) this.spawnGhost();
+                this.info.setText('Score: 0');
+            }
+        }
+
+        const config = { type: Phaser.AUTO, backgroundColor: '#0b1020', parent: 'game', scale: { mode: Phaser.Scale.RESIZE, autoCenter: Phaser.Scale.CENTER_BOTH }, scene: [SigilScene] };
+        new Phaser.Game(config);
+    </script>
+</body>
+
+</html>
